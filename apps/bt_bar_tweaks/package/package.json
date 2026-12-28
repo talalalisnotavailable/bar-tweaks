@@ -1,0 +1,51 @@
+{
+  "name": "bt_bar_tweaks",
+  "version": "0.1.0",
+  "description": "Hides single shortcuts of the Overlays climate bar and can mirror the seat heating buttons. Needs Overlays.",
+  "private": false,
+  "main": "javascript/runner.js",
+  "oapAppSettings": {
+    "maxDiskUsage": 10485760,
+    "cpuLimit": 20,
+    "memoryThresholdKB": 102400,
+    "priority": "PRIO_LOW",
+    "visibility": "FOREGROUND",
+    "latencyClass": "FOREGROUND",
+    "loggingId": "BTWK",
+    "userLoginRequired": false,
+    "backgroundPriority": 150,
+    "someipManifest": "manifest.json"
+  },
+  "files": [
+    "config",
+    "rhmiData",
+    "package.json",
+    "npm-shrinkwrap.json",
+    "permissions.json",
+    "javascript",
+    "manifest.json",
+    "LICENSE"
+  ],
+  "dependencies": {
+    "oap-sdk": "24.10.2"
+  },
+  "engines": {
+    "node": ">=8.7.0"
+  },
+  "keywords": [
+    "node",
+    "BMW",
+    "Online",
+    "ConnectedDrive"
+  ],
+  "author": "Bob",
+  "license": "GPL-3.0-or-later",
+  "mguLocalOnly": true,
+  "productName": "Bar Tweaks",
+  "mguHmi": [
+    "ID8"
+  ],
+  "mguRequires": {
+    "bar-tweaks": "0.1.0"
+  }
+}

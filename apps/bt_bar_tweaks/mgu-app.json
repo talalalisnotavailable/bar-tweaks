@@ -1,0 +1,14 @@
+{
+  "schema": 1,
+  "id": "bt_bar_tweaks",
+  "version": "0.1.0",
+  "tree": "package",
+  "modules": [
+    "src/bar_tweaks.js"
+  ],
+  "sdk": [
+    "oap-sdk/src/core/OnlineApp.js",
+    "oap-sdk/src/logging/logging"
+  ],
+  "fastStart": true
+}

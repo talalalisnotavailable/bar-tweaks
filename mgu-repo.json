@@ -1,0 +1,8 @@
+{
+  "schema": 1,
+  "components": [
+    { "id": "bar-tweaks", "kind": "tool", "path": "tools/bar-tweaks" },
+    { "id": "bt_bar_tweaks", "kind": "app", "path": "apps/bt_bar_tweaks", "build": "unit",
+      "title": "Bar Tweaks", "requires": { "bar-tweaks": "0.1.0" }, "uninstallable": true, "mguHmi": ["ID8"] }
+  ]
+}
