@@ -1,6 +1,6 @@
 [Unit]
 Description=Bar Tweaks: hides shortcuts of the Overlays climate bar
-After=iteriodev-overlays.service
+After=iteriodev-overlays.service mgu-render.socket
 
 [Service]
 RuntimeDirectory=bar-tweaks
