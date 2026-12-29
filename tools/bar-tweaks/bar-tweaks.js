@@ -9,7 +9,7 @@
  * runs), and starts it again. That file is the only place the choice is kept.
  *   hidden shortcut  its position lies past the right edge of the screen
  *   mirror           the left-hand heating button sits left of the temperature. The head unit still draws its own
- *                    heating icon in the old place while the heating is on, so a patch in the bar's colour covers it
+ *                    heating icon in the old place while the heating is on, so a patch in the bar's colour covers it then
  *                    (an overlay of mgu-render of our own; see mgu-render-bar-tweaks.conf)
  *
  * Control socket (JSON lines, CTL):
@@ -22,7 +22,7 @@
 const fs = require('fs');
 const net = require('net');
 const path = require('path');
-const { execFile } = require('child_process');
+const { execFile, spawn } = require('child_process');
 
 const env = process.env;
 const OVERLAYS = env.BT_OVERLAYS || '/var/opt/iteriodev-overlays';
@@ -31,6 +31,7 @@ const OVERLAYS_CTL = env.BT_OVERLAYS_CTL || '/run/iteriodev-overlays/ctl.sock';
 const CTL = env.BT_CTL || '/run/bar-tweaks/ctl.sock';
 const STAMP = env.BT_STAMP || '/var/opt/bar-tweaks/state.json';
 const CLIENT = env.MGU_RENDER_CLIENT || '/var/opt/mgu-render/current/mgu_render_client.js';
+const HMICTL = env.BT_HMICTL || path.join(OVERLAYS, 'current', 'hmictl');     // Overlays' installed SOME/IP helper, run as it is
 const SYSTEMCTL = env.BT_SYSTEMCTL || 'systemctl';
 const UNIT = 'iteriodev-overlays.service';
 const SETTLE_MS = +(env.BT_SETTLE_MS || 1200), CHECK_MS = +(env.BT_CHECK_MS || 8000);
@@ -44,7 +45,9 @@ const parked = (i) => 3000 + i * 200;
 const BUTTONS = { 'driver.wheel': 0, 'driver.recirc': 120, 'driver.cool': 244, 'driver.heat': 202, 'passenger.cool': 1866,
     'passenger.heat': 2486 };
 const OLD_RIGHT = 1836;                          // 0.1.0 moved the right-hand button to the inside instead
-const PATCH = { x: 864, y: 840, w: 150, h: 120, rgb: [1, 4, 8] };
+// the patch over the head unit's own icon: opaque over the icon and its line (bar px), fading out around them, as the bar
+// lets the screen behind it through
+const PATCH = { x: 844, y: 840, w: 186, h: 120, rgb: [1, 4, 8], fade: 12, boxes: [[916, 10, 1004, 98], [862, 97, 989, 107]] };
 
 const log = (m) => console.log(m);
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -72,6 +75,40 @@ function mirrorWhy(st) {
     if (set.side !== 'right') return 'Right-hand drive cars only';     // else the wheel's buttons are in that place
     if (show['passenger.cool'] === 'on' || (show['passenger.cool'] !== 'off' && seats.passenger && seats.passenger.cool)) return 'Seat ventilation is in that place';
     return null;
+}
+/* the patch's pixels (premultiplied) */
+function patchPixels() {
+    const px = Buffer.alloc(PATCH.w * PATCH.h * 4);
+    for (let y = 0; y < PATCH.h; y++) {
+        for (let x = 0; x < PATCH.w; x++) {
+            const d = Math.min.apply(null, PATCH.boxes.map((b) => Math.hypot(Math.max(b[0] - PATCH.x - x, 0, x - (b[2] - PATCH.x - 1)),
+                Math.max(b[1] - y, 0, y - (b[3] - 1)))));
+            const t = Math.max(0, 1 - d / PATCH.fade), a = t * t * (3 - 2 * t), o = (y * PATCH.w + x) * 4;
+            for (let i = 0; i < 3; i++) px[o + i] = Math.round(PATCH.rgb[i] * a);
+            px[o + 3] = Math.round(255 * a);
+        }
+    }
+    return px;
+}
+
+/* ---- the passenger's seat heating, as the car reports it over SOME/IP (read only) ----
+ * climate service 0xB511: 0x8015 the manual level (15: none), 0x8031 byte 5 the zone in AUTO, 0x802B byte 1 the level the
+ * AUTO program has; or the newer 0xB09A: 0x802A, elements of 6 bytes, level first, zone (2: passenger) fifth */
+const HEAT_SUBS = ['sub 0xb511 1 1 1 0x8015 0x8031 0x802b', 'sub 0xb09a 1 1 1 0x802a'];
+const HEAT_READS = [['call 0xb511 1 21 1', 0xb511, 0x8015], ['call 0xb511 1 49 1', 0xb511, 0x8031], ['call 0xb09a 1 42 1', 0xb09a, 0x802a]];
+function heatEvent(h, svc, ev, hex) {
+    const b = Buffer.from(hex || '', 'hex');
+    if (svc === 0xb09a && ev === 0x802a) {
+        for (let o = 4; o + 6 <= b.length; o += 6) if (b[o + 4] === 2) h.master = b[o];
+    } else if (svc === 0xb511 && ev === 0x8015 && b.length) h.manual = b[0];
+    else if (svc === 0xb511 && ev === 0x8031 && b.length >= 6 && b[5] <= 1) h.auto = b[5] === 1;
+    else if (svc === 0xb511 && ev === 0x802b && b.length >= 4) h.program = b[1] <= 5 ? b[1] : null;
+}
+/* on (true / false), or null: the car has not said */
+function heatOn(h) {
+    if (h.master !== undefined) return h.master > 0;
+    if (h.auto && typeof h.program === 'number') return h.program > 0;
+    return h.manual === undefined ? null : h.manual > 0 && h.manual < 15;
 }
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
@@ -120,7 +157,8 @@ async function apply(want, checkMs) {
 
 /* ---- the service ---- */
 function main() {
-    let overlays = null, busy = false, error = null, want = null, timer = null, patch = null, patchOn = false;
+    let overlays = null, busy = false, error = null, want = null, timer = null, patch = null, patchOn = false, ops = null, helper = null, reads = null;
+    const heat = {};
     const clients = new Set();
     const old = () => { try { return isOld(readFile()); } catch (e) { return false; } };
     const now = () => { try { return read(readFile()); } catch (e) { return { hidden: [false, false, false, false], mirror: false }; } };
@@ -132,20 +170,61 @@ function main() {
     }
     function push() { const l = JSON.stringify(state()) + '\n'; clients.forEach((c) => c.write(l)); }
 
-    /* the patch over the head unit's own left-hand heating icon, only while the button is moved */
+    /* follows the passenger's heating: subscribed, and read again every minute (a sleep can lose a notification) */
+    function listen() {
+        if (helper) return;
+        const c = helper = spawn(HMICTL, ['serve'], { stdio: ['pipe', 'pipe', 'ignore'] });
+        const queue = [];                                                        // one line out, one answer back, in order
+        let buf = '', asked = null, before = heatOn(heat);
+        const next = () => { if (!asked && queue.length) { asked = queue.shift(); c.stdin.write(asked[0] + '\n'); } };
+        const seen = (svc, ev, hex) => {
+            heatEvent(heat, svc, ev, hex);
+            const on = heatOn(heat);
+            if (on !== before) { before = on; log(`passenger heating ${on ? 'on' : 'off'}`); cover(); }
+        };
+        c.stdout.setEncoding('utf8');
+        c.stdout.on('data', (d) => {
+            buf += d;
+            for (let n; (n = buf.indexOf('\n')) >= 0; buf = buf.slice(n + 1)) {
+                const w = buf.slice(0, n).trim().split(' ');
+                if (w[0] === 'ev') seen(parseInt(w[1], 16), parseInt(w[2], 16), w[3]);
+                else if ((w[0] === 'ok' || w[0] === 'error') && asked) {
+                    const q = asked;
+                    asked = null;
+                    if (w[0] === 'ok' && q[1] && /^([0-9a-f]{2})+$/i.test(w[1] || '')) seen(q[1], q[2], w[1]);
+                    next();
+                }
+            }
+        });
+        const ended = () => {
+            if (helper !== c) return;
+            helper = null;
+            clearInterval(reads);
+            setTimeout(cover, 5000);                                             // Overlays was updated, say: again
+        };
+        c.on('error', (e) => { log(`hmictl: ${e.message}`); ended(); });
+        c.on('exit', ended);
+        c.stdin.on('error', () => {});
+        HEAT_SUBS.forEach((l) => queue.push([l]));
+        HEAT_READS.forEach((q) => queue.push(q));
+        next();
+        const read = () => { if (!queue.length) HEAT_READS.forEach((q) => queue.push(q)); next(); };
+        reads = setInterval(read, 60000);
+    }
+
+    /* the patch over the head unit's own left-hand heating icon, only while the button is moved and the heating is on */
     function cover() {
-        const on = now().mirror && !!overlays && !busy;
+        const mirror = now().mirror && !!overlays, on = mirror && !busy && heatOn(heat) !== false;     // not known: covered
+        if (mirror) listen();
         if (on && !patch) {
             let R;
             try { R = require(CLIENT); } catch (e) { log(`renderer client: ${e.message}`); return; }
             patch = new R.RenderClient('bar-tweaks', { info: log, warn: log, error: log });
-            const px = Buffer.alloc(PATCH.w * PATCH.h * 4);
-            for (let i = 0; i < px.length; i += 4) { px[i] = PATCH.rgb[0]; px[i + 1] = PATCH.rgb[1]; px[i + 2] = PATCH.rgb[2]; px[i + 3] = 255; }
-            const ops = R.imageOp(1, 0, 0, PATCH.w, PATCH.h, 0);
+            ops = R.imageOp(1, 0, 0, PATCH.w, PATCH.h, 0);
             patch.mode('layer');
             patch.place({ x: PATCH.x, y: PATCH.y, w: PATCH.w, h: PATCH.h, scale: 1, ox: 0, oy: 0 });
             patch.pixmap(1, PATCH.w, PATCH.h, 'rgba', 'nearest');
-            patch.pixels(1, [{ x: 0, y: 0, w: PATCH.w, h: PATCH.h }], px);
+            patch.pixels(1, [{ x: 0, y: 0, w: PATCH.w, h: PATCH.h }], patchPixels());
             patch.on('error', (e) => log(`renderer: ${e && e.message}`));
             patch.on('closed', () => { if (patchOn) patch.show(true); });
             setInterval(() => { if (patchOn) patch.frameWords(ops); }, 1000);     // a silent app is hidden after 3 s
@@ -156,6 +235,7 @@ function main() {
         patchOn = on;
         patch.claim(on ? [{ x: 0, y: 0, w: PATCH.w, h: PATCH.h }] : []);         // no taps on the covered button
         patch.show(on);
+        if (on) patch.frameWords(ops);
     }
 
     async function run() {
@@ -241,7 +321,7 @@ async function remove() {
     if (cur.mirror || cur.hidden.some(Boolean)) await apply({ hidden: [false, false, false, false], mirror: false }, CHECK_MS);
 }
 
-module.exports = { read, edit, isOld, mirrorWhy, SLOTS, BUTTONS };
+module.exports = { heatEvent, heatOn, patchPixels, PATCH, read, edit, isOld, mirrorWhy, SLOTS, BUTTONS };
 if (require.main === module) {
     if (process.argv[2] === '--remove') remove().catch((e) => { log(e.message); process.exit(1); }); else main();
 }

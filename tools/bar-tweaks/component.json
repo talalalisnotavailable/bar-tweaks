@@ -1,7 +1,7 @@
 {
   "id": "bar-tweaks",
   "kind": "tool",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "title": "Bar Tweaks service",
   "description": "Hides single shortcuts of the Overlays climate bar and can mirror the seat heating buttons. Set up in the Bar Tweaks app. Overlays itself stays as it is.",
   "optional": true,
