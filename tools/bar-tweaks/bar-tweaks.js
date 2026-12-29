@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 'use strict';
 /*
- * bar-tweaks: hides single shortcuts of the Overlays climate bar (iDrive 8) and can move the right-hand seat heating
- * button to the inner side of its temperature, so both sides mirror each other. Root service, Node 8.
+ * bar-tweaks: hides single shortcuts of the Overlays climate bar (iDrive 8) and can move the left-hand seat heating
+ * button to the outer side of its temperature, so both sides mirror each other (right-hand drive). Root service, Node 8.
  *
  * Overlays itself is not touched. It reads optional positions from "layout" in its settings file; this tool writes
  * two entries there, layout.slots and layout.buttons, while Overlays is stopped (it writes the file itself while it
  * runs), and starts it again. That file is the only place the choice is kept.
  *   hidden shortcut  its position lies past the right edge of the screen
- *   mirror           the right-hand heating button sits left of the temperature. The head unit still draws its own
+ *   mirror           the left-hand heating button sits left of the temperature. The head unit still draws its own
  *                    heating icon in the old place while the heating is on, so a patch in the bar's colour covers it
  *                    (an overlay of mgu-render of our own; see mgu-render-bar-tweaks.conf)
  *
@@ -38,11 +38,13 @@ const SETTLE_MS = +(env.BT_SETTLE_MS || 1200), CHECK_MS = +(env.BT_CHECK_MS || 8
 const SCREEN_W = 2880;
 const SLOTS = [1055, 1200, 1540, 1685];          // where the bar has its shortcuts
 const parked = (i) => 3000 + i * 200;
-// the bar's button positions on a BMW (not BMW M), with the right-hand heating moved: its line ends as far left of the
-// temperature as the left-hand one starts right of it
-const BUTTONS = { 'driver.wheel': 0, 'driver.recirc': 120, 'driver.cool': 244, 'driver.heat': 864, 'passenger.cool': 1866,
-    'passenger.heat': 1836 };
-const PATCH = { x: 2486, y: 840, w: 150, h: 120, rgb: [1, 4, 8] };
+// the bar's button positions on a BMW (not BMW M), named as on a left-hand drive car ("driver" is the left of the bar),
+// with the left-hand heating moved outside its temperature: its icon as far from the left edge as the right-hand one's
+// is from the right edge (298 px), where the head unit has a mirrored button itself
+const BUTTONS = { 'driver.wheel': 0, 'driver.recirc': 120, 'driver.cool': 244, 'driver.heat': 202, 'passenger.cool': 1866,
+    'passenger.heat': 2486 };
+const OLD_RIGHT = 1836;                          // 0.1.0 moved the right-hand button to the inside instead
+const PATCH = { x: 864, y: 840, w: 150, h: 120, rgb: [1, 4, 8] };
 
 const log = (m) => console.log(m);
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -51,12 +53,14 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 function read(j) {
     const L = (j && j.layout) || {};
     const at = Array.isArray(L.slots) && L.slots.length === 4 ? L.slots : SLOTS;
-    return { hidden: at.map((x) => x >= SCREEN_W), mirror: !!L.buttons && L.buttons['passenger.heat'] === BUTTONS['passenger.heat'] };
+    return { hidden: at.map((x) => x >= SCREEN_W), mirror: !!L.buttons && L.buttons['driver.heat'] === BUTTONS['driver.heat'] };
 }
+/* the positions 0.1.0 wrote */
+const isOld = (j) => !!(j && j.layout && j.layout.buttons) && j.layout.buttons['passenger.heat'] === OLD_RIGHT;
 function edit(j, want) {
     const out = Object.assign({}, j), L = Object.assign({}, j.layout);
     if (want.hidden.some(Boolean)) L.slots = SLOTS.map((x, i) => (want.hidden[i] ? parked(i) : x)); else delete L.slots;
-    if (want.mirror) L.buttons = Object.assign({}, BUTTONS); else if (read(j).mirror) delete L.buttons;
+    if (want.mirror) L.buttons = Object.assign({}, BUTTONS); else if (read(j).mirror || isOld(j)) delete L.buttons;
     if (Object.keys(L).length) out.layout = L; else delete out.layout;
     return out;
 }
@@ -65,8 +69,8 @@ function mirrorWhy(st) {
     if (!st) return 'Overlays is not answering';
     const set = st.settings || {}, seats = (st.car && st.car.seats) || {}, show = set.show || {};
     if (set.bar === 'm') return 'Not for BMW M cars';
-    const seat = set.side === 'right' ? 'driver' : 'passenger', key = `${seat}.cool`;
-    if (show[key] === 'on' || (show[key] !== 'off' && seats[seat] && seats[seat].cool)) return 'Seat ventilation is in that place';
+    if (set.side !== 'right') return 'Right-hand drive cars only';     // else the wheel's buttons are in that place
+    if (show['passenger.cool'] === 'on' || (show['passenger.cool'] !== 'off' && seats.passenger && seats.passenger.cool)) return 'Seat ventilation is in that place';
     return null;
 }
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
@@ -118,6 +122,7 @@ async function apply(want, checkMs) {
 function main() {
     let overlays = null, busy = false, error = null, want = null, timer = null, patch = null, patchOn = false;
     const clients = new Set();
+    const old = () => { try { return isOld(readFile()); } catch (e) { return false; } };
     const now = () => { try { return read(readFile()); } catch (e) { return { hidden: [false, false, false, false], mirror: false }; } };
 
     function state() {
@@ -127,7 +132,7 @@ function main() {
     }
     function push() { const l = JSON.stringify(state()) + '\n'; clients.forEach((c) => c.write(l)); }
 
-    /* the patch over the head unit's own right-hand heating icon, only while the button is moved */
+    /* the patch over the head unit's own left-hand heating icon, only while the button is moved */
     function cover() {
         const on = now().mirror && !!overlays && !busy;
         if (on && !patch) {
@@ -156,7 +161,7 @@ function main() {
     async function run() {
         if (busy || !want) return;
         const w = want;
-        if (same(w, now())) { want = null; push(); return; }
+        if (same(w, now()) && !old()) { want = null; push(); return; }
         busy = true; error = null; cover(); push();
         try {
             await apply(w, CHECK_MS);
@@ -179,11 +184,13 @@ function main() {
     /* positions of buttons fit one Overlays version and one car: anything else takes the mirroring back */
     function guard() {
         const cur = now();
-        if (!cur.mirror || want || busy) return;
+        if (want || busy) return;
+        if (old()) { log('positions of 0.1.0: moved over'); set({ hidden: cur.hidden, mirror: !mirrorWhy(overlays) }); return; }
+        if (!cur.mirror) return;
         let stamp = null;
         try { stamp = JSON.parse(fs.readFileSync(STAMP, 'utf8')).mirrorFor; } catch (e) { /* none */ }
-        const why = overlays && mirrorWhy(overlays), old = stamp !== overlaysVersion();
-        if (why || old) { log(`mirroring off: ${why || 'another Overlays version'}`); set({ hidden: cur.hidden, mirror: false }); }
+        const why = overlays && mirrorWhy(overlays), other = stamp !== overlaysVersion();
+        if (why || other) { log(`mirroring off: ${why || 'another Overlays version'}`); set({ hidden: cur.hidden, mirror: false }); }
     }
 
     (function follow() {                                                         // what Overlays says, all the time
@@ -234,7 +241,7 @@ async function remove() {
     if (cur.mirror || cur.hidden.some(Boolean)) await apply({ hidden: [false, false, false, false], mirror: false }, CHECK_MS);
 }
 
-module.exports = { read, edit, mirrorWhy, SLOTS, BUTTONS };
+module.exports = { read, edit, isOld, mirrorWhy, SLOTS, BUTTONS };
 if (require.main === module) {
     if (process.argv[2] === '--remove') remove().catch((e) => { log(e.message); process.exit(1); }); else main();
 }
