@@ -1,15 +1,16 @@
 {
   "id": "bar-tweaks",
   "kind": "tool",
-  "version": "0.1.4",
+  "version": "0.2.0",
   "title": "Bar Tweaks service",
-  "description": "Hides single shortcuts of the Overlays climate bar and can mirror the seat heating buttons. Set up in the Bar Tweaks app. Overlays itself stays as it is.",
+  "description": "Hides single shortcuts of the Overlays climate bar and can mirror the seat heating buttons. Set up in the Bar Tweaks app, which can also show the driving mode the car reports (read only). Overlays itself stays as it is.",
   "optional": true,
   "uninstallable": true,
   "mguHmi": ["ID8"],
   "requires": { "iteriodev-overlays": "0.9.1", "mgu-render": "0.6.10", "mgu-deploy": "0.7.11" },
   "files": [
     { "path": "bar-tweaks.js", "from": "bar-tweaks.js", "mode": "0644" },
+    { "path": "diag.js", "from": "diag.js", "mode": "0644" },
     { "path": "LICENSE", "from": "LICENSE", "mode": "0644" }
   ],
   "units": [{ "name": "bar-tweaks.service", "from": "bar-tweaks.service" }],

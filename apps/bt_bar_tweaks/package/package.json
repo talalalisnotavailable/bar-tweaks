@@ -1,6 +1,6 @@
 {
   "name": "bt_bar_tweaks",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Hides single shortcuts of the Overlays climate bar and can mirror the seat heating buttons. Needs Overlays.",
   "private": false,
   "main": "javascript/runner.js",
@@ -46,6 +46,6 @@
     "ID8"
   ],
   "mguRequires": {
-    "bar-tweaks": "0.1.0"
+    "bar-tweaks": "0.2.0"
   }
 }

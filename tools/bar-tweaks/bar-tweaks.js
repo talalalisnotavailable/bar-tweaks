@@ -14,7 +14,9 @@
  *
  * Control socket (JSON lines, CTL):
  *   -> { op: 'get' } | { op: 'set', hidden: [4 x bool], mirror: bool }
- *   <- { state: { ready, why, busy, error, slots: [4 x { title, hidden }], mirror, mirrorWhy } }
+ *   -> { op: 'check', on: bool }   the driving mode check (diag.js), as long as a client that asked is connected
+ *   <- { state: { ready, why, busy, error, slots: [4 x { title, hidden }], mirror, mirrorWhy,
+ *                 check: null | { mode, display, view, fesRaw, kombiRaw, seen: [{ mode, display, view }] } } }
  *
  *   node bar-tweaks.js            the service
  *   node bar-tweaks.js --remove   takes both entries out again (before the tool is removed)
@@ -23,6 +25,7 @@ const fs = require('fs');
 const net = require('net');
 const path = require('path');
 const { execFile, spawn } = require('child_process');
+const diag = require('./diag.js');
 
 const env = process.env;
 const OVERLAYS = env.BT_OVERLAYS || '/var/opt/iteriodev-overlays';
@@ -159,13 +162,14 @@ async function apply(want, checkMs) {
 function main() {
     let overlays = null, busy = false, error = null, want = null, timer = null, patch = null, patchOn = false, ops = null, helper = null, reads = null;
     const heat = {};
-    const clients = new Set();
+    const clients = new Set(), checking = new Set();
+    const check = diag.create(HMICTL, log, () => push());
     const old = () => { try { return isOld(readFile()); } catch (e) { return false; } };
     const now = () => { try { return read(readFile()); } catch (e) { return { hidden: [false, false, false, false], mirror: false }; } };
 
     function state() {
         const why = overlaysWhy(), cur = want || now();
-        return { state: { ready: !why, why, busy, error, mirror: cur.mirror, mirrorWhy: mirrorWhy(overlays),
+        return { state: { ready: !why, why, busy, error, mirror: cur.mirror, mirrorWhy: mirrorWhy(overlays), check: check.state(),
             slots: cur.hidden.map((hidden, i) => ({ title: (overlays && overlays.slots && overlays.slots[i] && overlays.slots[i].title) || '', hidden })) } };
     }
     function push() { const l = JSON.stringify(state()) + '\n'; clients.forEach((c) => c.write(l)); }
@@ -300,13 +304,18 @@ function main() {
             for (let n; (n = buf.indexOf('\n')) >= 0; buf = buf.slice(n + 1)) {
                 let q = null;
                 try { q = JSON.parse(buf.slice(0, n)); } catch (e) { continue; }
+                if (q && q.op === 'check') {
+                    if (q.on === true) checking.add(c); else checking.delete(c);
+                    if (checking.size) check.start(); else check.stop();
+                    continue;
+                }
                 const ok = q && q.op === 'set' && Array.isArray(q.hidden) && q.hidden.length === 4 && q.hidden.every((b) => typeof b === 'boolean') &&
                     typeof q.mirror === 'boolean' && !overlaysWhy();
                 if (ok) set({ hidden: q.hidden, mirror: q.mirror && !mirrorWhy(overlays) }); else c.write(JSON.stringify(state()) + '\n');
             }
         });
         c.on('error', () => {});
-        c.on('close', () => clients.delete(c));
+        c.on('close', () => { clients.delete(c); if (checking.delete(c) && !checking.size) check.stop(); });
         c.write(JSON.stringify(state()) + '\n');
     });
     srv.on('error', (e) => log(`control socket: ${e.message}`));
