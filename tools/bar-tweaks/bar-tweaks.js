@@ -14,8 +14,10 @@
  *
  * Control socket (JSON lines, CTL):
  *   -> { op: 'get' } | { op: 'set', hidden: [4 x bool], mirror: bool }
+ *   -> { op: 'hud', on: bool }     bringing the HUD map back (hud.js), kept in HUD_SET; off until ticked
  *   -> { op: 'check', on: bool }   the driving mode check (diag.js), as long as a client that asked is connected
  *   <- { state: { ready, why, busy, error, slots: [4 x { title, hidden }], mirror, mirrorWhy,
+ *                 hud: { on, text, count, wheel, call },
  *                 check: null | { mode, display, view, fesRaw, kombiRaw, seen: [{ mode, display, view }] } } }
  *
  *   node bar-tweaks.js            the service
@@ -26,6 +28,7 @@ const net = require('net');
 const path = require('path');
 const { execFile, spawn } = require('child_process');
 const diag = require('./diag.js');
+const hudmap = require('./hud.js');
 
 const env = process.env;
 const OVERLAYS = env.BT_OVERLAYS || '/var/opt/iteriodev-overlays';
@@ -33,6 +36,9 @@ const FILE = path.join(OVERLAYS, 'slots.json');
 const OVERLAYS_CTL = env.BT_OVERLAYS_CTL || '/run/iteriodev-overlays/ctl.sock';
 const CTL = env.BT_CTL || '/run/bar-tweaks/ctl.sock';
 const STAMP = env.BT_STAMP || '/var/opt/bar-tweaks/state.json';
+const HUD_SET = env.BT_HUD_SET || '/var/opt/bar-tweaks/hud.json';
+const HUD = { socket: env.BT_WOC_CTL || '/dev/shm/waze-on-cluster/ctl.sock', status: env.BT_WOC_STATUS || '/run/waze-on-cluster/status.json',
+    mark: env.BT_HUD_MARK || '/run/bar-tweaks-hud-off', catalogue: env.BT_CATALOGUE || '/etc/oap/someip/someip-interfaces.json' };
 const CLIENT = env.MGU_RENDER_CLIENT || '/var/opt/mgu-render/current/mgu_render_client.js';
 const HMICTL = env.BT_HMICTL || path.join(OVERLAYS, 'current', 'hmictl');     // Overlays' installed SOME/IP helper, run as it is
 const SYSTEMCTL = env.BT_SYSTEMCTL || 'systemctl';
@@ -164,12 +170,13 @@ function main() {
     const heat = {};
     const clients = new Set(), checking = new Set();
     const check = diag.create(HMICTL, log, () => push());
+    const hud = hudmap.create(Object.assign({ hmictl: HMICTL, log, changed: () => push(), times: JSON.parse(env.BT_HUD_TIMES || '{}') }, HUD));
     const old = () => { try { return isOld(readFile()); } catch (e) { return false; } };
     const now = () => { try { return read(readFile()); } catch (e) { return { hidden: [false, false, false, false], mirror: false }; } };
 
     function state() {
         const why = overlaysWhy(), cur = want || now();
-        return { state: { ready: !why, why, busy, error, mirror: cur.mirror, mirrorWhy: mirrorWhy(overlays), check: check.state(),
+        return { state: { ready: !why, why, busy, error, mirror: cur.mirror, mirrorWhy: mirrorWhy(overlays), check: check.state(), hud: hud.state(),
             slots: cur.hidden.map((hidden, i) => ({ title: (overlays && overlays.slots && overlays.slots[i] && overlays.slots[i].title) || '', hidden })) } };
     }
     function push() { const l = JSON.stringify(state()) + '\n'; clients.forEach((c) => c.write(l)); }
@@ -309,6 +316,13 @@ function main() {
                     if (checking.size) check.start(); else check.stop();
                     continue;
                 }
+                if (q && q.op === 'hud') {
+                    if (typeof q.on !== 'boolean') continue;
+                    try { fs.writeFileSync(HUD_SET, JSON.stringify({ on: q.on }) + '\n'); } catch (e) { log(`hud map: ${e.message}`); }
+                    hud.set(q.on);
+                    push();
+                    continue;
+                }
                 const ok = q && q.op === 'set' && Array.isArray(q.hidden) && q.hidden.length === 4 && q.hidden.every((b) => typeof b === 'boolean') &&
                     typeof q.mirror === 'boolean' && !overlaysWhy();
                 if (ok) set({ hidden: q.hidden, mirror: q.mirror && !mirrorWhy(overlays) }); else c.write(JSON.stringify(state()) + '\n');
@@ -320,7 +334,13 @@ function main() {
     });
     srv.on('error', (e) => log(`control socket: ${e.message}`));
     srv.listen(CTL, () => { try { fs.chmodSync(CTL, 0o666); } catch (e) { log(e.message); } });    // the app has its own uid
-    process.on('SIGTERM', () => { if (!busy) process.exit(0); setInterval(() => { if (!busy) process.exit(0); }, 100); });
+    try { if (JSON.parse(fs.readFileSync(HUD_SET, 'utf8')).on === true) hud.set(true); } catch (e) { /* never ticked */ }
+    process.on('SIGTERM', () => {                                                // not between the HUD map's off and on (10 s at most)
+        const t = Date.now(), end = () => { if (!busy && (!hud.pending() || Date.now() - t > 10000)) process.exit(0); };
+        hud.set(false);
+        end();
+        setInterval(end, 100);
+    });
 }
 
 async function remove() {

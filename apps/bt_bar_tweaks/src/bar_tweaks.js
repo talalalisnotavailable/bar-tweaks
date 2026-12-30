@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // App lifecycle modelled on robertn_waze_cluster, Copyright (C) 2026 Robert Nisipeanu.
 'use strict';
-/* The pages of the bar-tweaks tool: four ticks for the climate bar's shortcuts, one for the mirrored seat heating, and a
+/* The pages of the bar-tweaks tool: four ticks for the climate bar's shortcuts, one for the mirrored seat heating, one for
+ * bringing the phone's map back on the head-up display (with what the tool sees of it below), and a
  * second page with the driving mode the car reports (read only; the tool reads it only while that page shows). All
  * state is the tool's; a press sends the whole choice and the tool's answer decides what the page shows. */
 const net = require('net');
@@ -12,7 +13,7 @@ const log = logging.getSDKLogger();
 const CTL = process.env.BT_CTL || '/run/bar-tweaks/ctl.sock';
 const PAGE = 'ST_OnlineApps_BarTweaks', CHECK_PAGE = 'ST_OnlineApps_BarTweaksCheck';
 const SLOTS = ['btSlot1', 'btSlot2', 'btSlot3', 'btSlot4'];
-const MIRROR = 'btMirror', STATUS = 'btStatus', CHECK = 'btCheck';
+const MIRROR = 'btMirror', STATUS = 'btStatus', CHECK = 'btCheck', HUD = 'btHud', HUD_TEXT = 'btHudText', HUD_HEARS = 'btHudHears';
 const CHECK_ROWS = ['btCheckMode', 'btCheckDisplay', 'btCheckView', 'btCheckRaw1', 'btCheckRaw2', 'btCheckHead', 'btCheckSeen1', 'btCheckSeen2',
     'btCheckSeen3', 'btCheckSeen4', 'btCheckSeen5', 'btCheckSeen6'];
 const HIDE_SETTLE_MS = 700;                      // from one page to the other neither shows for a moment
@@ -61,12 +62,13 @@ class BarTweaksApp extends OnlineApp {
         const rhmi = this.rhmiApplication;
         this._btPage = rhmi.getByName(PAGE);
         this._btCheckPage = rhmi.getByName(CHECK_PAGE);
-        SLOTS.concat(MIRROR, STATUS, CHECK, CHECK_ROWS).forEach((n) => {
+        SLOTS.concat(MIRROR, STATUS, CHECK, HUD, HUD_TEXT, HUD_HEARS, CHECK_ROWS).forEach((n) => {
             this._btComp[n] = rhmi.getByName(n);
             if (!this._btComp[n]) throw new Error(`uiDescription lacks ${n}`);
         });
         SLOTS.forEach((n, i) => this._btComp[n].on('action', () => this._btPress(n, (s) => { s.hidden[i] = !s.hidden[i]; })));
         this._btComp[MIRROR].on('action', () => this._btPress(MIRROR, (s) => { s.mirror = !s.mirror; }));
+        this._btComp[HUD].on('action', () => this._btPressHud());
         this._btComp[CHECK].on('action', () => Promise.resolve(rhmi.openState(CHECK_PAGE)).catch((e) => log.warn(`open check: ${e && e.message}`)));
         this._btPage.on('visible', (e) => this._btPageVisible('main', isTrue(e && e.visible)));
         this._btCheckPage.on('visible', (e) => this._btPageVisible('check', isTrue(e && e.visible)));
@@ -162,6 +164,16 @@ class BarTweaksApp extends OnlineApp {
         this._btSock.write(JSON.stringify({ op: 'set', hidden: s.hidden, mirror: s.mirror }) + '\n');
     }
 
+    _btPressHud() {
+        const now = Date.now(), h = this._btState && this._btState.hud;
+        if (now - (this._btPressed[HUD] || 0) < 400) return;
+        this._btPressed[HUD] = now;
+        delete this._btShown[`${HUD}:eParam_RowSelected`];
+        if (!this._btSock || !h) { this._btRender(); return; }
+        h.on = !h.on;
+        this._btSock.write(JSON.stringify({ op: 'hud', on: h.on }) + '\n');
+    }
+
     /* ---- the page ---- */
     _btSet(name, key, value, write) {
         const k = `${name}:${key}`;
@@ -187,6 +199,12 @@ class BarTweaksApp extends OnlineApp {
         this._btCell(MIRROR, 'Text', `Mirror seat heating${why && !st.busy ? ` (${why})` : ''}`, 'Text');
         this._btCell(MIRROR, 'eParam_RowSelected', !!st && st.mirror, 'Bool');
         this._btEnable(MIRROR, on && (!why || st.busy));
+        const h = st && st.hud;
+        this._btCell(HUD, 'Text', `Bring the HUD map back${st && !h ? ' (update Bar Tweaks service first)' : ''}`, 'Text');
+        this._btCell(HUD, 'eParam_RowSelected', !!h && h.on, 'Bool');
+        this._btEnable(HUD, !!h);
+        this._btCell(HUD_TEXT, 'Text', h && h.on ? `${h.text || 'Starting…'}${h.count ? ` · brought back ${h.count}×` : ''}` : '', 'Text');
+        this._btCell(HUD_HEARS, 'Text', h && h.on ? `Wheel: ${h.wheel ? 'heard' : 'not heard yet'} · Calls: ${h.call}` : '', 'Text');
         this._btCell(CHECK, 'Text', 'Driving mode check', 'Text');
         checkRows(st).forEach((t, i) => this._btCell(CHECK_ROWS[i], 'Text', t, 'Text'));
         this._btCell(STATUS, 'Text', !st ? 'Connecting…' : st.why || st.error || (st.busy ? 'Restarting Overlays…' : 'Ready'), 'Text');
